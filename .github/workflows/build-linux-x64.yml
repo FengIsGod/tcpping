@@ -21,6 +21,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tcp-ping-linux-x64
-          path: target/x86_64-unknown-linux-gnu/release/tcp-ping
+          path: |
+            target/x86_64-unknown-linux-gnu/release/tcp-ping
+            ips.txt
           if-no-files-found: error
           retention-days: 30

@@ -13,7 +13,7 @@ const DEFAULT_CONCURRENCY: usize = 128;
 
 #[derive(Debug)]
 struct Config {
-    file: PathBuf,
+    file: Option<PathBuf>,
     max_latency: Duration,
     count: u32,
     concurrency: usize,
@@ -28,7 +28,20 @@ fn main() {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = parse_args()?;
-    let ranges = parse_ranges(&fs::read_to_string(&config.file)?)?;
+    let input_file = match &config.file {
+        Some(file) => file.clone(),
+        None => default_input_file()?,
+    };
+    let contents = fs::read_to_string(&input_file).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "could not read '{}': {error}; put ips.txt next to the executable or pass -f PATH",
+                input_file.display()
+            ),
+        )
+    })?;
+    let ranges = parse_ranges(&contents)?;
     let address_count: u64 = ranges.iter().map(|(start, end)| end - start).sum();
 
     println!(
@@ -64,7 +77,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 fn parse_args() -> Result<Config, String> {
     let mut args = env::args().skip(1);
-    let mut file = PathBuf::from("ips.txt");
+    let mut file = None;
     let mut max_latency = Duration::from_millis(100);
     let mut count = 4_u32;
     let mut concurrency = DEFAULT_CONCURRENCY;
@@ -85,10 +98,11 @@ fn parse_args() -> Result<Config, String> {
                 std::process::exit(0);
             }
             "-f" | "--file" => {
-                file = args
-                    .next()
-                    .ok_or_else(|| format!("{arg} requires a path"))?
-                    .into();
+                file = Some(
+                    args.next()
+                        .ok_or_else(|| format!("{arg} requires a path"))?
+                        .into(),
+                );
             }
             "-t" | "--max-latency" => {
                 let value = args
@@ -128,6 +142,21 @@ fn parse_args() -> Result<Config, String> {
         count,
         concurrency,
     })
+}
+
+fn default_input_file() -> Result<PathBuf, io::Error> {
+    let cwd_file = env::current_dir()?.join("ips.txt");
+    if cwd_file.is_file() {
+        return Ok(cwd_file);
+    }
+
+    if let Some(executable_file) = env::current_exe()?.parent().map(|dir| dir.join("ips.txt")) {
+        if executable_file.is_file() {
+            return Ok(executable_file);
+        }
+    }
+
+    Ok(cwd_file)
 }
 
 fn parse_duration(value: &str) -> Result<Duration, String> {

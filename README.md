@@ -10,6 +10,9 @@ cargo run --release -- --file ips.txt --max-latency 100ms -c 3
 
 Input files contain one IPv4 address or CIDR per line. Blank lines and lines
 starting with `#` are ignored. The included `ips.txt` shows the supplied ranges.
+The default input is `ips.txt` in the current directory, or next to the
+executable. The GitHub Actions artifact includes both the executable and
+`ips.txt`; extract both files together, then run `./tcp-ping`.
 
 Options:
 
