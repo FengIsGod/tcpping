@@ -1,0 +1,30 @@
+# tcp-ping
+
+Check IPv4 addresses from CIDR ranges by timing TCP connections to port 443.
+The program prints up to the 10 addresses with the lowest average successful
+connection latency below the configured limit.
+
+```sh
+cargo run --release -- --file ips.txt --max-latency 100ms -c 3
+```
+
+Input files contain one IPv4 address or CIDR per line. Blank lines and lines
+starting with `#` are ignored. The included `ips.txt` shows the supplied ranges.
+
+Options:
+
+- `-f, --file PATH`: input file (default: `ips.txt`)
+- `-t, --max-latency DURATION`: per-connection timeout and result cutoff
+  (default: `100ms`; accepts values such as `250ms` or `2s`)
+- `-c COUNT`: number of TCP connection attempts per address (default: `4`)
+- `-j, --concurrency COUNT`: maximum simultaneous connection attempts
+  (default: `128`)
+
+Latency is averaged over successful TCP handshakes; the result includes the
+number of successful attempts. Failed or timed-out attempts are not included
+in the average. The latency limit applies to both individual connection
+timeouts and the final average. Addresses in each CIDR are enumerated, including
+the first and last address.
+
+Only scan address ranges you are authorized to test. Large CIDR ranges can
+generate substantial network traffic and take a long time to check.

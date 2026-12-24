@@ -1,0 +1,26 @@
+name: Build Linux x64
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --locked
+      - name: Build Linux x64 executable
+        run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tcp-ping-linux-x64
+          path: target/x86_64-unknown-linux-gnu/release/tcp-ping
+          if-no-files-found: error
+          retention-days: 30
