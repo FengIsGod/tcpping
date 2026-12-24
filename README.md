@@ -1,8 +1,12 @@
 # tcp-ping
 
-Check IPv4 addresses from CIDR ranges by timing TCP connections to port 443.
+Check sampled IPv4 addresses from CIDR ranges by timing TCP connections to port 443.
 The program prints up to the 10 addresses with the lowest average successful
 connection latency below the configured limit.
+
+The scanner randomly chooses 3–5 distinct addresses per `/24` subnet, instead
+of probing every address in each range. A subnet with fewer than three listed
+addresses scans all of its available addresses.
 
 ```sh
 cargo run --release -- --file ips.txt --max-latency 100ms -c 3
@@ -26,8 +30,7 @@ Options:
 Latency is averaged over successful TCP handshakes; the result includes the
 number of successful attempts. Failed or timed-out attempts are not included
 in the average. The latency limit applies to both individual connection
-timeouts and the final average. Addresses in each CIDR are enumerated, including
-the first and last address.
+timeouts and the final average.
 
 Only scan address ranges you are authorized to test. Large CIDR ranges can
 generate substantial network traffic and take a long time to check.

@@ -1,6 +1,7 @@
 use std::{
-    collections::BinaryHeap,
-    env, fs, io,
+    collections::{BinaryHeap, HashSet},
+    env, fs,
+    io::{self, Read},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
@@ -10,6 +11,8 @@ use std::{
 
 const TOP_RESULTS: usize = 10;
 const DEFAULT_CONCURRENCY: usize = 128;
+const MIN_IPS_PER_SUBNET: u64 = 3;
+const MAX_IPS_PER_SUBNET: u64 = 5;
 
 #[derive(Debug)]
 struct Config {
@@ -42,18 +45,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         )
     })?;
     let ranges = parse_ranges(&contents)?;
-    let address_count: u64 = ranges.iter().map(|(start, end)| end - start).sum();
+    let ips = sample_ips_per_subnet(&ranges)?;
 
     println!(
-        "Checking {address_count} IPv4 addresses on TCP/443; {} attempt(s) each, \
-         cutoff {}, concurrency {}",
+        "Checking {} sampled IPv4 addresses on TCP/443 (3-5 per /24); \
+         {} attempt(s) each, cutoff {}, concurrency {}",
+        ips.len(),
         config.count,
         format_duration(config.max_latency),
         config.concurrency
     );
 
     let started = Instant::now();
-    let results = scan(&ranges, &config)?;
+    let results = scan(&ips, &config)?;
     let elapsed = started.elapsed();
 
     if results.is_empty() {
@@ -228,12 +232,100 @@ fn parse_ranges(input: &str) -> Result<Vec<(u64, u64)>, String> {
     Ok(merged)
 }
 
-fn scan(
+fn sample_ips_per_subnet(ranges: &[(u64, u64)]) -> Result<Vec<Ipv4Addr>, io::Error> {
+    let mut seed = [0_u8; 8];
+    fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
+    let mut random = Random::new(u64::from_ne_bytes(seed));
+    Ok(sample_ips_per_subnet_with_rng(ranges, &mut random))
+}
+
+fn sample_ips_per_subnet_with_rng(ranges: &[(u64, u64)], random: &mut Random) -> Vec<Ipv4Addr> {
+    let mut samples = Vec::new();
+    let mut current_subnet = None;
+    let mut subnet_ranges = Vec::new();
+
+    for &(start, end) in ranges {
+        let mut address = start;
+        while address < end {
+            let subnet = address & !255;
+            let subnet_end = (subnet + 256).min(end);
+            if current_subnet.is_some_and(|current| current != subnet) {
+                append_subnet_samples(
+                    current_subnet.expect("subnet was checked above"),
+                    &subnet_ranges,
+                    &mut samples,
+                    random,
+                );
+                subnet_ranges.clear();
+            }
+            current_subnet = Some(subnet);
+            subnet_ranges.push((address - subnet, subnet_end - subnet));
+            address = subnet_end;
+        }
+    }
+
+    if let Some(subnet) = current_subnet {
+        append_subnet_samples(subnet, &subnet_ranges, &mut samples, random);
+    }
+    samples
+}
+
+fn append_subnet_samples(
+    subnet: u64,
     ranges: &[(u64, u64)],
-    config: &Config,
-) -> Result<Vec<(Duration, Ipv4Addr, u32)>, io::Error> {
+    samples: &mut Vec<Ipv4Addr>,
+    random: &mut Random,
+) {
     let total: u64 = ranges.iter().map(|(start, end)| end - start).sum();
-    let workers = config.concurrency.min(total as usize);
+    let count =
+        (MIN_IPS_PER_SUBNET + random.below(MAX_IPS_PER_SUBNET - MIN_IPS_PER_SUBNET + 1)).min(total);
+    let mut chosen = HashSet::new();
+    while chosen.len() < count as usize {
+        chosen.insert(random.below(total));
+    }
+
+    for target in chosen {
+        let mut offset = target;
+        for &(start, end) in ranges {
+            let range_size = end - start;
+            if offset < range_size {
+                samples.push(Ipv4Addr::from((subnet + start + offset) as u32));
+                break;
+            }
+            offset -= range_size;
+        }
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn new(seed: u64) -> Self {
+        Self(seed.max(1))
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut value = self.0;
+        value ^= value >> 12;
+        value ^= value << 25;
+        value ^= value >> 27;
+        self.0 = value;
+        value.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, upper: u64) -> u64 {
+        let threshold = upper.wrapping_neg() % upper;
+        loop {
+            let value = self.next();
+            if value >= threshold {
+                return value % upper;
+            }
+        }
+    }
+}
+
+fn scan(ips: &[Ipv4Addr], config: &Config) -> Result<Vec<(Duration, Ipv4Addr, u32)>, io::Error> {
+    let workers = config.concurrency.min(ips.len());
     let (sender, receiver) = mpsc::sync_channel::<Ipv4Addr>(workers.saturating_mul(2).max(1));
     let receiver = Arc::new(Mutex::new(receiver));
     let best = Arc::new(Mutex::new(BinaryHeap::<(Duration, Ipv4Addr, u32)>::new()));
@@ -263,12 +355,10 @@ fn scan(
             });
         }
 
-        for &(start, end) in ranges {
-            for raw_ip in start..end {
-                sender
-                    .send(Ipv4Addr::from(raw_ip as u32))
-                    .map_err(|_| io::Error::other("all scan workers stopped"))?;
-            }
+        for &ip in ips {
+            sender
+                .send(ip)
+                .map_err(|_| io::Error::other("all scan workers stopped"))?;
         }
         drop(sender);
         Ok(())
@@ -334,6 +424,38 @@ mod tests {
     #[test]
     fn rejects_invalid_cidr_prefix() {
         assert!(parse_ranges("192.0.2.1/33").is_err());
+    }
+
+    #[test]
+    fn samples_three_to_five_unique_addresses_from_each_subnet() {
+        let ranges = parse_ranges("192.0.2.0/23").unwrap();
+        let mut random = Random::new(12345);
+        let samples = sample_ips_per_subnet_with_rng(&ranges, &mut random);
+        for subnet in [2, 3] {
+            let count = samples.iter().filter(|ip| ip.octets()[2] == subnet).count();
+            assert!((3..=5).contains(&count));
+        }
+        assert_eq!(samples.iter().collect::<HashSet<_>>().len(), samples.len());
+    }
+
+    #[test]
+    fn samples_only_available_ips_from_sparse_subnet_ranges() {
+        let ranges =
+            parse_ranges("192.0.2.1\n192.0.2.5\n192.0.2.9\n192.0.2.13\n192.0.2.17\n").unwrap();
+        let mut random = Random::new(67890);
+        let samples = sample_ips_per_subnet_with_rng(&ranges, &mut random);
+        assert!((3..=5).contains(&samples.len()));
+        let available: HashSet<Ipv4Addr> = [
+            "192.0.2.1".parse().unwrap(),
+            "192.0.2.5".parse().unwrap(),
+            "192.0.2.9".parse().unwrap(),
+            "192.0.2.13".parse().unwrap(),
+            "192.0.2.17".parse().unwrap(),
+        ]
+        .into_iter()
+        .collect();
+        assert!(samples.iter().all(|ip| available.contains(ip)));
+        assert_eq!(samples.iter().collect::<HashSet<_>>().len(), samples.len());
     }
 
     #[test]
