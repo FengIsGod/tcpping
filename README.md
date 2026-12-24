@@ -24,6 +24,8 @@ Options:
 - `-t, --max-latency DURATION`: per-connection timeout and result cutoff
   (default: `100ms`; accepts values such as `250ms` or `2s`)
 - `-c COUNT`: number of TCP connection attempts per address (default: `4`)
+- `-s RATE`: minimum successful-attempt rate from `0` to `1` (default: `1`,
+  requiring 100% of attempts to succeed; for example, `-s 0.75` requires 75%)
 - `-j, --concurrency COUNT`: maximum simultaneous connection attempts
   (default: `128`)
 

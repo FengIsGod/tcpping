@@ -19,6 +19,7 @@ struct Config {
     file: Option<PathBuf>,
     max_latency: Duration,
     count: u32,
+    success_rate: f64,
     concurrency: usize,
 }
 
@@ -49,9 +50,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     println!(
         "Checking {} sampled IPv4 addresses on TCP/443 (3-5 per /24); \
-         {} attempt(s) each, cutoff {}, concurrency {}",
+         {} attempt(s) each, minimum success rate {:.0}%, cutoff {}, concurrency {}",
         ips.len(),
         config.count,
+        config.success_rate * 100.0,
         format_duration(config.max_latency),
         config.concurrency
     );
@@ -84,6 +86,7 @@ fn parse_args() -> Result<Config, String> {
     let mut file = None;
     let mut max_latency = Duration::from_millis(100);
     let mut count = 4_u32;
+    let mut success_rate = 1.0_f64;
     let mut concurrency = DEFAULT_CONCURRENCY;
 
     while let Some(arg) = args.next() {
@@ -96,6 +99,7 @@ fn parse_args() -> Result<Config, String> {
                      \t-f, --file PATH             IPv4/CIDR input file (default: ips.txt)\n\
                      \t-t, --max-latency DURATION  Timeout and result cutoff (default: 100ms)\n\
                      \t-c COUNT                    TCP attempts per address (default: 4)\n\
+                     \t-s RATE                     Minimum success rate 0-1 (default: 1, 100%)\n\
                      \t-j, --concurrency COUNT     Simultaneous attempts (default: 128)\n\
                      \t-h, --help                  Show this help"
                 );
@@ -125,6 +129,12 @@ fn parse_args() -> Result<Config, String> {
                     return Err("attempt count must be between 1 and 1000".into());
                 }
             }
+            "-s" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "-s requires a success rate from 0 to 1".to_string())?;
+                success_rate = parse_success_rate(&value)?;
+            }
             "-j" | "--concurrency" => {
                 let value = args
                     .next()
@@ -144,8 +154,21 @@ fn parse_args() -> Result<Config, String> {
         file,
         max_latency,
         count,
+        success_rate,
         concurrency,
     })
+}
+
+fn parse_success_rate(value: &str) -> Result<f64, String> {
+    let rate: f64 = value
+        .parse()
+        .map_err(|_| format!("invalid success rate: {value}; use a value from 0 to 1"))?;
+    if !rate.is_finite() || !(0.0..=1.0).contains(&rate) {
+        return Err(format!(
+            "success rate must be between 0 and 1, got: {value}"
+        ));
+    }
+    Ok(rate)
 }
 
 fn default_input_file() -> Result<PathBuf, io::Error> {
@@ -330,6 +353,7 @@ fn scan(ips: &[Ipv4Addr], config: &Config) -> Result<Vec<(Duration, Ipv4Addr, u3
     let receiver = Arc::new(Mutex::new(receiver));
     let best = Arc::new(Mutex::new(BinaryHeap::<(Duration, Ipv4Addr, u32)>::new()));
     let attempts = config.count;
+    let minimum_success_rate = config.success_rate;
     let timeout = config.max_latency;
 
     thread::scope(|scope| -> Result<(), io::Error> {
@@ -343,6 +367,9 @@ fn scan(ips: &[Ipv4Addr], config: &Config) -> Result<Vec<(Duration, Ipv4Addr, u3
                     Err(_) => break,
                 };
                 if let Some((latency, successes)) = probe(ip, attempts, timeout) {
+                    if !meets_success_rate(successes, attempts, minimum_success_rate) {
+                        continue;
+                    }
                     let mut best = best.lock().expect("results mutex poisoned");
                     let candidate = (latency, ip, successes);
                     if best.len() < TOP_RESULTS {
@@ -395,6 +422,10 @@ fn probe(ip: Ipv4Addr, count: u32, timeout: Duration) -> Option<(Duration, u32)>
     }
     let average = Duration::from_nanos((total_nanos / u128::from(successes)) as u64);
     (average < timeout).then_some((average, successes))
+}
+
+fn meets_success_rate(successes: u32, attempts: u32, minimum: f64) -> bool {
+    f64::from(successes) / f64::from(attempts) >= minimum
 }
 
 fn format_duration(duration: Duration) -> String {
@@ -463,5 +494,23 @@ mod tests {
         assert_eq!(parse_duration("100ms").unwrap(), Duration::from_millis(100));
         assert_eq!(parse_duration("2s").unwrap(), Duration::from_secs(2));
         assert!(parse_duration("0ms").is_err());
+    }
+
+    #[test]
+    fn parses_success_rate_between_zero_and_one() {
+        assert_eq!(parse_success_rate("1").unwrap(), 1.0);
+        assert_eq!(parse_success_rate("0.75").unwrap(), 0.75);
+        assert_eq!(parse_success_rate("0").unwrap(), 0.0);
+        assert!(parse_success_rate("-0.1").is_err());
+        assert!(parse_success_rate("1.1").is_err());
+        assert!(parse_success_rate("NaN").is_err());
+    }
+
+    #[test]
+    fn filters_results_by_minimum_success_rate() {
+        assert!(meets_success_rate(4, 4, 1.0));
+        assert!(!meets_success_rate(3, 4, 1.0));
+        assert!(meets_success_rate(3, 4, 0.75));
+        assert!(!meets_success_rate(2, 4, 0.75));
     }
 }
