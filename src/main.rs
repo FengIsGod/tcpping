@@ -1,5 +1,5 @@
 use std::{
-    collections::{BinaryHeap, HashSet},
+    collections::BinaryHeap,
     env, fs,
     io::{self, Read},
     net::{Ipv4Addr, SocketAddr, TcpStream},
@@ -302,12 +302,10 @@ fn append_subnet_samples(
     let total: u64 = ranges.iter().map(|(start, end)| end - start).sum();
     let count =
         (MIN_IPS_PER_SUBNET + random.below(MAX_IPS_PER_SUBNET - MIN_IPS_PER_SUBNET + 1)).min(total);
-    let mut chosen = HashSet::new();
-    while chosen.len() < count as usize {
-        chosen.insert(random.below(total));
-    }
-
-    for target in chosen {
+    for area in 0..count {
+        let area_start = area * total / count;
+        let area_end = (area + 1) * total / count;
+        let target = area_start + random.below(area_end - area_start);
         let mut offset = target;
         for &(start, end) in ranges {
             let range_size = end - start;
@@ -439,6 +437,7 @@ fn format_duration(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn parses_and_merges_cidrs_and_single_addresses() {
@@ -463,8 +462,17 @@ mod tests {
         let mut random = Random::new(12345);
         let samples = sample_ips_per_subnet_with_rng(&ranges, &mut random);
         for subnet in [2, 3] {
-            let count = samples.iter().filter(|ip| ip.octets()[2] == subnet).count();
+            let subnet_samples: Vec<_> = samples
+                .iter()
+                .filter(|ip| ip.octets()[2] == subnet)
+                .collect();
+            let count = subnet_samples.len();
             assert!((3..=5).contains(&count));
+            let occupied_areas: HashSet<_> = subnet_samples
+                .iter()
+                .map(|ip| usize::from(ip.octets()[3]) * count / 256)
+                .collect();
+            assert_eq!(occupied_areas.len(), count);
         }
         assert_eq!(samples.iter().collect::<HashSet<_>>().len(), samples.len());
     }

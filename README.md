@@ -4,9 +4,10 @@ Check sampled IPv4 addresses from CIDR ranges by timing TCP connections to port 
 The program prints up to the 10 addresses with the lowest average successful
 connection latency below the configured limit.
 
-The scanner randomly chooses 3–5 distinct addresses per `/24` subnet, instead
-of probing every address in each range. A subnet with fewer than three listed
-addresses scans all of its available addresses.
+The scanner splits the available addresses in each `/24` into 3–5 equal-sized
+areas, then randomly chooses one address from each area. This keeps samples
+spread across the subnet instead of clustered together. A subnet with fewer
+than three listed addresses scans all of its available addresses.
 
 ```sh
 cargo run --release -- --file ips.txt --max-latency 100ms -c 3
