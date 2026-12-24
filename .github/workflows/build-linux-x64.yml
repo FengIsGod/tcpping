@@ -18,11 +18,13 @@ jobs:
         run: cargo test --locked
       - name: Build Linux x64 executable
         run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+      - name: Prepare runnable bundle
+        run: |
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-gnu/release/tcp-ping ips.txt dist/
       - uses: actions/upload-artifact@v4
         with:
           name: tcp-ping-linux-x64
-          path: |
-            target/x86_64-unknown-linux-gnu/release/tcp-ping
-            ips.txt
+          path: dist/
           if-no-files-found: error
           retention-days: 30
